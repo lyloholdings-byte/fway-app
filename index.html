@@ -36,6 +36,10 @@ input,textarea,select{font-size:16px!important;font-family:inherit;touch-action:
   background-repeat:no-repeat;background-size:100% 24px,100% 24px,100% 10px,100% 10px;background-attachment:local,local,scroll,scroll}
 .bnav{position:fixed;bottom:0;left:0;right:0;background:#0C0C14;border-top:1px solid #1E1E2E;display:flex;z-index:200;height:calc(64px + env(safe-area-inset-bottom));padding-bottom:env(safe-area-inset-bottom);flex-shrink:0}
 .bnav-arrow{display:flex;align-items:center;justify-content:center;color:#3A3A4A;font-size:17px;flex-shrink:0;width:10px;pointer-events:none;padding-bottom:2px}
+details.ph-drop>summary::-webkit-details-marker{display:none}
+.ph-img{max-height:220px;object-fit:cover}
+.ph-img.ph-full{max-height:none;object-fit:contain;cursor:zoom-out}
+details.ph-drop[open]>summary .ph-chev{transform:rotate(180deg)}
 .bnav-btn{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;border:none;background:none;cursor:pointer;border-top:2px solid transparent;color:#9A9AB0;font-size:7px;font-family:'Barlow',sans-serif;font-weight:600;text-transform:uppercase;letter-spacing:0.05em}
 .bnav-btn.active{border-top-color:#C8102E;color:#C8102E}
 .bnav-btn .icon{font-size:15px;opacity:0.5}
@@ -3199,7 +3203,7 @@ const BOT_CLOSERS={
   great:()=>"Nice, now notice. Adjust. Repeat."
 };
 function botCloser(rating,add){const f=BOT_CLOSERS[rating];return f?'**'+f(cleanAdd(add))+'**':'';}
-function composeBotNote(meal,body,foods,rating,add){
+function composeBotNote(meal,body,foods,rating,add,seen){
   const flagged=notTooMuchIn(mealFoodText(meal)+' '+(foods||[]).join(', '));
   let head='',tail='';
   if(flagged.length){
@@ -3216,53 +3220,77 @@ function composeBotNote(meal,body,foods,rating,add){
   }
   if(flagged.length&&rating!=='none')rating='needs_work'; // a not-too-much food always gets the firm line
   if(!BOT_CLOSERS[rating]&&rating!=='none')rating='ok';
-  return [head,String(body||'').trim(),tail,botCloser(rating,add)].filter(Boolean).join('\n');
+  const see=seen?'📷 **I see:** '+seen:'';
+  const verdict={great:'🟢 **Game-ready fuel.**',ok:'🟡 **Close. One fix.**',needs_work:'🔴 **Not the fuel you need.**'}[rating]||'';
+  return [verdict,see,head,String(body||'').trim(),tail,botCloser(rating,add)].filter(Boolean).join('\n');
 }
 function parseBotReply(raw){
   const s=String(raw||'');
-  let note='',foods=[],rating='',add='';
+  let note='',foods=[],rating='',add='',seen='';
   const m=s.match(/\{[\s\S]*\}/);
-  if(m){try{const j=JSON.parse(m[0]);note=String(j.note||'').trim();rating=String(j.rating||'').toLowerCase().trim().replace(/[\s-]+/g,'_');add=String(j.add||'');foods=Array.isArray(j.foods)?j.foods.map(f=>String(f).toLowerCase().trim()).filter(Boolean).slice(0,12):[];}catch(e){}}
+  if(m){try{const j=JSON.parse(m[0]);note=String(j.note||'').trim();rating=String(j.rating||'').toLowerCase().trim().replace(/[\s-]+/g,'_');add=String(j.add||'');seen=String(j.seen||'').replace(/\s+/g,' ').trim().slice(0,400);foods=Array.isArray(j.foods)?j.foods.map(f=>String(f).toLowerCase().trim()).filter(Boolean).slice(0,12):[];}catch(e){}}
   if(!note&&!m)note=s.trim();
   // the app writes the "Nope" lines itself — drop them if the bot added its own
   note=note.split('\n').filter(l=>!/^\W*(nope,? not today|not today\.? another time)/i.test(l)).join('\n').trim();
   // drop any closing line the bot wrote itself — the app adds the right one
   note=note.split('\n').filter(l=>!/^\W*(let'?s do better|on the right track|nice,? now notice|name it\. own it|(let'?s )?become aware|notice\. adjust\. repeat)/i.test(l)).join('\n').trim();
-  return {note:note.slice(0,700),foods,rating,add};
+  if(rating&&rating!=='great')note=note.replace(/^(\s*)(good job|good call|good plate|solid plate|solid lunch|solid start|nice|great job|strong (?:start|plate))[.!,:]?\s*/i,'$1').replace(/^\s*([a-z])/,(m,c)=>c.toUpperCase());
+  return {note:note.slice(0,900),foods,rating,add,seen};
+}
+function botMealContext(meal){
+  const prof=getMyProfile()||{};
+  const who=prof.gradYear?('high school athlete, Class of '+prof.gradYear):'athlete or adult client (age not known)';
+  const sport=[prof.sport,prof.position].filter(Boolean).join(', ')||'not set';
+  const goal=['Gain Muscle','Get Faster','Maintain'].includes(prof.bodyGoal)?prof.bodyGoal:'';
+  const sched=Array.isArray(state.ciAns?.schedule)&&state.ciAns.schedule.length?state.ciAns.schedule.join(', '):'not set yet';
+  const others=(state.meals||[]).filter(m=>m&&m.id!==meal.id).map(m=>'- '+(m.slot||'Meal')+' at '+(m.loggedAt||'?')+': '+String(m.photoOnly?(m.photoSeen||'photo only'):(m.text||'')).replace(/\s+/g,' ').slice(0,140)).join('\n')||'- nothing else logged yet today';
+  return {who,sport,goal,sched,others};
 }
 function botPrompt(meal,hasPhoto){
   const typed=meal.photoOnly?'':String(meal.text||'');
   const flaggedTyped=notTooMuchIn(typed);
-  return `You are the FWAY coach-bot. You write a short tip about ONE meal an athlete logged in the Fonoti Way Performance app. Most athletes are high school athletes. Some are adults.
+  const c=botMealContext(meal);
+  return `You are FWAY's sports nutrition coach. You review ONE meal an athlete logged in the Fonoti Way Performance app and give feedback at the level of a sports nutritionist who works with athletes: fuel for training, recovery, and performance. Not general healthy-eating advice. Coach like a sports nutritionist, not a registered dietitian: practical performance fueling, no clinical or medical language.
 
-VOICE (Fonoti Way):
-- Like a respected coach who cares but does not lower the standard. Warm, like a big brother or big sister who has your back.
-- Direct, calm, honest. Short sentences. Common words. 5th grade reading level.
-- Never harsh or shaming. No cursing. No hype words (elite, beast mode, grind, next level, unstoppable, greatness).
-- Do not overexplain. Say what matters, then stop.
-- No Bible verses or God talk in food tips.
+FIRST, ANALYZE (in your head, do not write this part out):
+1. What is actually on the plate, and about how much, using hand portions: protein in palms, carbs in fists or cupped hands, veggies in fists, fats in thumbs.
+2. Where this meal sits in the athlete's day: before training, after training, a game or practice day, a rest day, late at night. Use the meal type, the time, today's schedule and the other meals below.
+3. Judge it against what an athlete needs at that moment:
+   - Protein: a palm or more at every meal and snack (two palms for bigger or older athletes), spread across the day. Eggs, meat, fish, Greek yogurt, milk and cottage cheese count. A muffin, cereal, pudding or chips do not.
+   - Carbs are the main fuel for training. On practice, game or two-a-day days, every meal needs a real carb: rice, potatoes, pasta, bread, oats, fruit. On a rest day, fewer carbs is fine.
+   - Before training (1 to 4 hours): mostly carbs, some lean protein, low fat, low fiber, nothing greasy or heavy. Within an hour of training: a small easy carb (banana, crackers, toast).
+   - After training (within about 1 to 2 hours): carbs plus protein together, and fluids. Chocolate milk, a shake with fruit, or a full plate.
+   - Late at night: a dairy protein (Greek yogurt, cottage cheese, milk) helps overnight recovery. Sweets alone do not.
+   - Color: fruits and veggies for recovery and staying healthy, aiming for at least one at each meal.
+   - Fluids: water with meals. A sports drink only during long or very sweaty training. Energy drinks are not for teens.
+   - Fried, greasy, or sugary foods are "sometimes" foods. Right before training they slow you down.
+4. Pick the rating honestly. Most meals are NOT "great". A meal can be filling or tasty and still be the wrong fuel for that moment.
 
-WHAT TO WRITE (3 to 5 short lines):
-1. Name what is good on the plate, plainly.
-2. If something is missing, name ONE easy thing to add (a protein; rice, potato, bread or fruit for energy; veggies or fruit; water).
-3. If the meal has a "not too much" food (list below), say one plain fact about it and give one swap for next time. Do NOT write "Nope" or "Not today". The app adds that line.
-4. End with one short line they can act on. The app adds the closing motto itself, so do not write one.
-
-HOW FIRM TO BE (pick a rating and match your tone to it):
-- "great": protein + energy + veggies or fruit. Short and warm. Give credit, nothing to fix.
-- "ok": solid base but something is missing (like meat and rice with no veggies or fruit). Steady. Give credit in the note. Put the ONE missing thing in "add" (2 to 4 words, like "veggies or fruit"). The app says it, so you do not need to repeat it.
-- "needs_work": mostly not-too-much foods, mostly sugar or fried, or no real food. Direct and firm, never harsh. Say the fact, give the swap, say what to do next time.
+RATING:
+- "great": right fuel for that moment. Protein + the right carb + color, timed well. Nothing important to fix.
+- "ok": a real meal, but one thing keeps it from being athlete fuel: missing protein, missing carb on a training day, no color, wrong timing, or too heavy before training. Put that ONE fix in "add" (2 to 5 words, like "a palm of protein").
+- "needs_work": mostly sweets, fried food, processed meat or packaged snacks; a "meal" with little protein; a meal replaced by a big shake or a bar; or a heavy greasy meal right before training.
 - "none": not food, a pain or health note, or only a supplement question.
 
+HOW TO WRITE THE NOTE (3 to 5 short lines):
+- Line 1 is the most important coaching point, said plainly. For "ok" and "needs_work", lead with what to fix, not with praise.
+- NEVER open with praise words ("good", "solid", "nice", "great", "good job", "good call", "strong") unless the rating is "great". Athletes read those words as "this meal is fine". Credit one specific thing they did right in line 2 at most, and only if it is true.
+- Give the WHY in sports terms they can feel: energy for practice, recovering faster, not getting tired late in the game, building muscle.
+- Give ONE specific swap or add, with a hand portion when it helps ("add a fist of rice", "a palm of chicken").
+- Speak to their schedule when you know it ("before practice", "after your workout", "on a game day").
+- Do not write "Nope" or "Not today", and do not write a closing motto. The app adds those.
+
+VOICE (Fonoti Way): a respected coach who cares but does not lower the standard. Direct, calm, honest. Short sentences, common words, about a 5th to 8th grade reading level. Never harsh, never shaming, no cursing. No hype words (elite, beast mode, grind, next level). No Bible verses in food tips.
+
 HARD RULES:
-- Never mention calories, grams, macros, weight, body size, body shape, or losing or gaining weight.
-- Never call a food or the athlete "bad". Never say "too much" or "too little" about how much they ate.
+- Never mention calories, grams, macros, body weight, body size or shape, or losing or gaining weight. Hand portions are fine.
+- Never call a food or the athlete "bad".
 - Only describe what you can see or what they typed. If something important can't be seen (like how meat was cooked), say "I can't tell" once, only when it matters.
 - If the photo is not food or no food can be seen, the note is only: "Send a photo of your plate so I can help."
 - If they mention pain, injury, feeling sick, or a health problem, the note is only: "Tell Coach about that today."
 - If they mention supplements (creatine, pre-workout, pills, powders other than a protein shake), add only: "Talk to Coach about supplements. Don't guess."
 - If they skipped the meal or ate nothing: "Eat. Your body needs fuel for the work. Tell Coach why you skipped. Honesty gets help."
-- Respect family and island foods (rice, poi, taro, lau lau, musubi and others). Judge what is on the plate, not the culture.
+- Respect family and island foods (rice, poi, taro, lau lau, musubi, pancit and others). Judge the plate, not the culture.
 - No headers or lists. You may bold one or two food words with **double stars**.
 
 COACH'S FOOD LIST:
@@ -3270,52 +3298,61 @@ Great: chicken, eggs, fish, turkey, shrimp, beans, edamame, rice, potatoes (bake
 OK: beef, pork, sandwiches, bread, cereal, oats, pasta, burritos, tacos, pizza, cheese, crackers, hummus, granola, bars, popcorn, protein shakes, smoothies, juice, sports drinks during long training, jerky, poke and family plates.
 Not too much: ${NOT_TOO_MUCH.map(g=>g[0]+' ('+g[2]+')').join('; ')}.
 
-THE MEAL:
-- Meal: ${meal.slot||'Meal'} at ${meal.loggedAt||'unknown time'}
+THE ATHLETE:
+- Who: ${c.who}
+- Sport / position: ${c.sport}${c.goal?'\n- Training goal: '+c.goal:''}
+- Today's schedule: ${c.sched}
+
+THE MEAL TO REVIEW:
+- Meal type: ${meal.slot||'Meal'} at ${meal.loggedAt||'unknown time'}
 - What they typed: ${typed?JSON.stringify(typed):'(nothing, photo only)'}
 - Photo: ${hasPhoto?'attached':'none'}${flaggedTyped.length?'\n- Not-too-much foods in what they typed: '+flaggedTyped.join(', '):''}
 
+THE REST OF TODAY SO FAR:
+${c.others}
+
+WHAT'S IN THE PHOTO (only when a photo is attached):
+In "seen", describe the plate so Coach can picture it: each food, about how much in plain words or hand portions, how it looks cooked (grilled, fried, baked, raw) and any drink. One or two plain sentences. Use "looks like" when you are not sure. If there is no photo, leave "seen" empty.
+
 Reply with ONLY this JSON and nothing else:
-{"foods":["short names of the foods you see or they typed"],"rating":"great or ok or needs_work or none","add":"for ok plates only: the one thing to add, else empty","note":"your tip, with lines separated by \\n"}`;
+{"foods":["short names of the foods you see or they typed"],"seen":"what the photo shows, or empty","rating":"great or ok or needs_work or none","add":"for ok plates only: the one fix, else empty","note":"your feedback, with lines separated by \\n"}`;
 }
 function botTipsToday(){return Object.values(state.mealFeedback||{}).filter(v=>v&&v!=='loading').length;}
 function rerenderFuel(){if(state.aTab==='fuel')renderAthlete();}
+// FWAY tips: sports-nutrition feedback on every logged meal (back on Nov 29, rewritten to coach like a sports nutritionist).
 async function getMealFeedback(id){
   if(!botEnabled()){delete botPhotos[id];return;}
   const meal=state.meals.find(m=>m.id===id);
   if(!meal||botTipsToday()>=BOT_DAILY_CAP){delete botPhotos[id];return;}
   const img=botPhotos[id];delete botPhotos[id];
   state.mealFeedback[id]='loading';rerenderFuel();
-  let body='',foods=[],rating='',add='',botErr='';
+  let body='',foods=[],rating='',add='',seen='',botErr='';
   try{
     const content=[];
     if(img)content.push({type:'image',source:{type:'base64',media_type:'image/jpeg',data:img}});
     content.push({type:'text',text:botPrompt(meal,!!img)});
-    // try the main model, then a second one if the answer comes back empty or errors
     let raw='';const tried=[];
     for(const model of ['claude-sonnet-5-5','claude-haiku-4-5-20251001']){
-      const data=await aiFetch({model,max_tokens:1200,messages:[{role:'user',content}]});
+      const data=await aiFetch({model,max_tokens:1500,messages:[{role:'user',content}]});
       raw=((data&&Array.isArray(data.content)?data.content:[]).filter(b=>b&&b.type==='text').map(b=>b.text||'').join('\n')).trim();
       if(raw){botErr='';break;}
-      if(data&&(data.type==='error'||data.error))tried.push(model+': '+String((data.error&&(data.error.message||data.error.type))||data.error||'error'));
-      else tried.push(model+': empty (stop '+((data&&data.stop_reason)||'?')+', blocks '+(((data&&data.content)||[]).map(b=>b&&b.type).join('/')||'none')+(data&&!data.content?', keys '+Object.keys(data||{}).slice(0,6).join('/'):'')+')');
+      tried.push(model+': '+((data&&(data.type==='error'||data.error))?String((data.error&&(data.error.message||data.error.type))||data.error||'error'):'empty answer'));
       botErr=tried.join(' | ');
     }
-    const p=parseBotReply(raw);body=p.note;foods=p.foods;rating=p.rating;add=p.add;
+    const p=parseBotReply(raw);body=p.note;foods=p.foods;rating=p.rating;add=p.add;seen=img?p.seen:'';
     if(raw&&!body)botErr='could not read the answer: '+raw.slice(0,160);
-  }catch(e){botErr='no connection: '+((e&&e.message)||'');console.warn('Coach-bot could not answer:',e&&e.message);}
+  }catch(e){botErr='no connection: '+((e&&e.message)||'');}
   const cur=state.meals.find(m=>m.id===id);
-  if(!body||!cur){ // no answer, or the meal was deleted meanwhile — leave no note for the athlete
+  if(!body||!cur){
     delete state.mealFeedback[id];save('fw_mfb_'+state.todayDate,state.mealFeedback);rerenderFuel();
-    // tell Coach in Notion why there was no tip (athlete never sees this)
     if(cur&&!cur.botNote){const u=Object.assign({},cur,{botNote:'⚠️ No FWAY tip: '+(botErr||'no answer').slice(0,300)});
       const k=state.meals.findIndex(m=>m.id===id);if(k>=0){state.meals[k]=u;save('fw_meals_'+state.todayDate,state.meals);}updateMealInNotion(cur,u);}
     return;
   }
-  const note=composeBotNote(cur,body,foods,rating,add);
+  const note=composeBotNote(cur,body,foods,rating,add,seen);
   state.mealFeedback[id]=note;save('fw_mfb_'+state.todayDate,state.mealFeedback);
-  const updated=Object.assign({},cur,{botNote:note,foods});
-  if(cur.photoOnly&&foods.length)updated.text='📷 '+foods.join(', ');
+  const updated=Object.assign({},cur,{botNote:note,foods},seen?{photoSeen:seen}:{});
+  if(cur.photoOnly&&(seen||foods.length))updated.text='📷 '+(seen||foods.join(', '));
   const i=state.meals.findIndex(m=>m.id===id);
   if(i>=0){state.meals[i]=updated;save('fw_meals_'+state.todayDate,state.meals);}
   updateMealInNotion(cur,updated);
@@ -3324,7 +3361,18 @@ async function getMealFeedback(id){
 }
 
 // ── COACH: FOOD PHOTOS screen ──
-const photoState={day:null,rows:[],loading:false,err:'',who:'',removeArm:null,cleaned:false};
+const photoState={day:null,rows:[],loading:false,err:'',who:'',removeArm:null,cleaned:false,person:''};
+const normName=x=>String(x||'').toLowerCase().replace(/\s+/g,' ').trim();
+// open one athlete's photos from their Roster card
+function openAthletePhotos(name){
+  photoState.person=String(name||'');photoState.who='';photoState.removeArm=null;photoState.rows=[];
+  state.cTab='photos';
+  document.querySelectorAll('#c-nav .bnav-btn').forEach(b=>b.classList.remove('active'));
+  const btn=document.getElementById('cn-roster');if(btn)btn.classList.add('active');
+  const sc=document.getElementById('c-content');if(sc)sc.scrollTop=0;
+  renderCoach();loadFoodPhotos();
+}
+function closeAthletePhotos(){photoState.person='';photoState.rows=[];cTab('roster');}
 function rtPlain(p){return ((p&&p.rich_text)||[]).map(t=>t.plain_text!=null?t.plain_text:((t.text&&t.text.content)||'')).join('');}
 function photoDayShift(n){
   const d=new Date((photoState.day||appDayStr())+'T12:00:00');d.setDate(d.getDate()+n);
@@ -3337,21 +3385,77 @@ async function loadFoodPhotos(){
   photoState.loading=true;photoState.err='';
   if(state.cTab==='photos')renderCoach();
   try{
+    const person=photoState.person;
+    const first=(person.split(/\s+/)[0]||person);
     const res=await notionFetch('https://api.notion.com/v1/databases/'+NUTRITION_DB+'/query','POST',{
-      filter:{and:[{property:'Has Photo',checkbox:{equals:true}},{property:'Date',date:{equals:photoState.day}}]},
+      filter:{and:person
+        ?[{property:'Has Photo',checkbox:{equals:true}},{property:'Athlete',rich_text:{contains:first}}]
+        :[{property:'Has Photo',checkbox:{equals:true}},{property:'Date',date:{equals:photoState.day}}]},
       sorts:[{timestamp:'created_time',direction:'descending'}],page_size:100});
     if(!res||res.object==='error')throw new Error((res&&res.message)||'no answer');
     photoState.rows=(res.results||[]).map(p=>{const pr=p.properties||{};return {
       id:p.id,athlete:rtPlain(pr['Athlete'])||'Unknown',
       slot:(pr['Meal Type']&&pr['Meal Type'].select&&pr['Meal Type'].select.name)||'',
       time:rtPlain(pr['Time Logged']),text:rtPlain(pr['What They Ate']),
-      bot:rtPlain(pr['Bot Note']),coach:rtPlain(pr['Coach Note']),photo:rtPlain(pr['Photo Data'])};});
+      bot:rtPlain(pr['Bot Note']),coach:rtPlain(pr['Coach Note']),photo:rtPlain(pr['Photo Data']),seen:rtPlain(pr['Photo Shows']),
+      d:(pr['Date']&&pr['Date'].date&&pr['Date'].date.start)||''};});
+    if(person)photoState.rows=photoState.rows.filter(r=>normName(r.athlete)===normName(person)); // that athlete only
   }catch(e){photoState.err='Could not load photos. Check your connection and try again.';photoState.rows=[];}
   photoState.loading=false;
   if(state.cTab==='photos')renderCoach();
   if(!photoState.cleaned){photoState.cleaned=true;cleanupOldPhotos();}
 }
+// collapsible row: tap to open/close. Remembers which ones are open while you work.
+photoState.open=photoState.open||{};
+function photoToggle(key,isOpen){photoState.open[key]=!!isOpen;}
+function photoDrop(key,title,rows,inner){
+  const thumbs=rows.filter(r=>/^[A-Za-z0-9+/=]+$/.test(r.photo||'')).slice(0,3)
+    .map(r=>`<img src="data:image/jpeg;base64,${r.photo}" alt="" style="width:30px;height:30px;object-fit:cover;border-radius:6px;flex-shrink:0">`).join('');
+  return `<details class="ph-drop" ${photoState.open[key]?'open':''} ontoggle="photoToggle(${escHtml(JSON.stringify(key))},this.open)" style="background:#13131E;border:1px solid #252538;border-radius:12px;margin-bottom:8px">
+    <summary style="list-style:none;display:flex;align-items:center;gap:10px;padding:11px 12px;cursor:pointer">
+      <div style="flex:1;min-width:0">
+        <p style="font-family:'Barlow Condensed',sans-serif;font-size:17px;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escHtml(title)}</p>
+        <p style="font-size:12px;color:#9A9AB0">${rows.length} photo${rows.length===1?'':'s'}${rows.some(r=>r.coach)?' · ✍️ noted':''}</p>
+      </div>
+      <div style="display:flex;gap:4px">${thumbs}</div>
+      <span class="ph-chev" style="color:#9A9AB0;font-size:16px;flex-shrink:0">▾</span>
+    </summary>
+    <div style="padding:0 10px 4px">${inner}</div>
+  </details>`;
+}
+function photoCard(r,btn){
+    const okPhoto=/^[A-Za-z0-9+/=]+$/.test(r.photo||'');
+    const armed=photoState.removeArm===r.id;
+    return `<div style="background:#0A0A12;border:1px solid #252538;border-radius:12px;padding:12px;margin-bottom:10px">
+      <p style="font-family:'Barlow Condensed',sans-serif;font-size:16px;font-weight:900;color:#F0EDE6">${escHtml(r.slot||'Meal')}${r.time?` <span style="color:#9A9AB0;font-weight:700">· ${escHtml(r.time)}</span>`:''}</p>
+      ${okPhoto?`<img src="data:image/jpeg;base64,${r.photo}" alt="Food photo from ${escHtml(r.athlete)}" onclick="this.classList.toggle('ph-full')" class="ph-img" style="width:100%;border-radius:10px;margin:8px 0;display:block;background:#13131E;cursor:zoom-in">`:`<p style="font-size:13px;color:#8A8AAA;margin:10px 0">Photo not available.</p>`}
+      ${r.text?`<p style="font-size:14px;color:#F0EDE6;line-height:1.4;margin-bottom:8px">${escHtml(r.text)}</p>`:''}
+      ${r.seen&&r.seen!==String(r.text||'').replace(/^📷\s*/,'')?`<p style="font-size:13px;color:#C8C8DC;line-height:1.45;margin-bottom:8px"><strong style="color:#14B8A6">Photo shows:</strong> ${escHtml(r.seen)}</p>`:''}
+      ${r.bot?`<div style="background:#13131E;border-left:3px solid #14B8A6;border-radius:0 8px 8px 0;padding:9px 11px;margin-bottom:10px"><p style="font-size:10px;color:#14B8A6;font-weight:700;letter-spacing:0.08em;margin-bottom:3px">BOT NOTE</p><p style="font-size:13px;color:#E0E0F0;line-height:1.5">${renderMD(escHtml(r.bot))}</p></div>`:''}
+      <textarea id="cnote-${r.id}" rows="2" placeholder="Your note (only coaches see it)" style="width:100%;box-sizing:border-box;background:#0A0A12;border:1.5px solid #303050;border-radius:10px;color:#F0EDE6;padding:10px;font-size:15px;font-family:'Barlow',sans-serif;resize:vertical;margin-bottom:8px">${escHtml(r.coach)}</textarea>
+      <div style="display:flex;gap:8px">
+        <button onclick="saveCoachNote('${r.id}')" style="${btn};background:#0D9488;border:none;color:#fff">SAVE NOTE</button>
+        <button onclick="removeFoodPhoto('${r.id}')" style="${btn};background:${armed?'#C8102E':'#13131E'};border:1.5px solid ${armed?'#C8102E':'#303050'};color:${armed?'#fff':'#9A9AB0'}">${armed?'TAP AGAIN TO REMOVE':'REMOVE PHOTO'}</button>
+      </div>
+    </div>`;}
+function renderPersonPhotos(){
+  const rows=photoState.rows||[];
+  const btn='flex:1;border-radius:10px;padding:10px;font-family:\'Barlow Condensed\',sans-serif;font-weight:900;font-size:14px;letter-spacing:0.05em;cursor:pointer';
+  const days=[...new Set(rows.map(r=>r.d))];
+  const dayLabel=d=>{if(!d)return 'No date';const t=appDayStr();const y=new Date(t+'T12:00:00');y.setDate(y.getDate()-1);
+    const lbl=new Date(d+'T12:00:00').toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric'});
+    return (d===t?'TODAY · ':d===localDateStr(y)?'YESTERDAY · ':'')+lbl;};
+  return `
+  <button onclick="closeAthletePhotos()" style="background:none;border:none;color:#14B8A6;font-size:15px;font-weight:700;cursor:pointer;padding:4px 0;margin-bottom:6px">‹ Roster</button>
+  <p style="font-family:'Barlow Condensed',sans-serif;font-size:26px;font-weight:900;margin-bottom:2px">📷 ${escHtml(photoState.person)}</p>
+  <p style="font-size:12px;color:#9A9AB0;margin-bottom:12px">Food photos from the last 14 days. Only coaches see this. Your notes stay after photos clear.</p>
+  ${photoState.loading?`<p style="text-align:center;color:#9A9AB0;padding:24px 0">Loading photos…</p>`:''}
+  ${!photoState.loading&&photoState.err?`<p style="text-align:center;color:#F59E0B;padding:16px 0">${escHtml(photoState.err)}</p><button onclick="loadFoodPhotos()" style="${btn};width:100%;background:#13131E;border:1.5px solid #303050;color:#F0EDE6">TRY AGAIN</button>`:''}
+  ${!photoState.loading&&!photoState.err&&!rows.length?`<p style="text-align:center;color:#9A9AB0;padding:24px 0">No food photos from ${escHtml(photoState.person)} yet.</p>`:''}
+  ${!photoState.loading?days.map(d=>{const dr=rows.filter(r=>r.d===d);return photoDrop('p|'+photoState.person+'|'+d,dayLabel(d),dr,dr.map(r=>photoCard(r,btn)).join(''));}).join(''):''}`;
+}
 function renderFoodPhotos(){
+  if(photoState.person)return renderPersonPhotos();
   const day=photoState.day||appDayStr();
   const rows=photoState.rows||[];
   const names=[...new Set(rows.map(r=>r.athlete))];
@@ -3371,27 +3475,8 @@ function renderFoodPhotos(){
   ${photoState.loading?`<p style="text-align:center;color:#9A9AB0;padding:24px 0">Loading photos…</p>`:''}
   ${!photoState.loading&&photoState.err?`<p style="text-align:center;color:#F59E0B;padding:16px 0">${escHtml(photoState.err)}</p><button onclick="loadFoodPhotos()" style="${btn};width:100%;background:#13131E;border:1.5px solid #303050;color:#F0EDE6">TRY AGAIN</button>`:''}
   ${!photoState.loading&&!photoState.err&&!rows.length?`<p style="text-align:center;color:#9A9AB0;padding:24px 0">No food photos for this day.</p>`:''}
-  ${!photoState.loading&&rows.length?`<div style="display:flex;gap:8px;overflow-x:auto;padding-bottom:6px;margin-bottom:10px">
-    <button onclick="photoPickWho(-1)" style="${chip(!photoState.who)}">All (${rows.length})</button>
-    ${names.map((n,i)=>`<button onclick="photoPickWho(${i})" style="${chip(photoState.who===n)}">${escHtml(n)} (${rows.filter(r=>r.athlete===n).length})</button>`).join('')}
-  </div>
-  ${shown.map(r=>{
-    const okPhoto=/^[A-Za-z0-9+/=]+$/.test(r.photo||'');
-    const armed=photoState.removeArm===r.id;
-    return `<div class="card" style="padding:14px;margin-bottom:12px">
-      <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">
-        <p style="font-family:'Barlow Condensed',sans-serif;font-size:19px;font-weight:900">${escHtml(r.athlete)}</p>
-        <p style="font-size:12px;color:#9A9AB0;text-align:right">${escHtml(r.slot)}${r.time?' · '+escHtml(r.time):''}</p>
-      </div>
-      ${okPhoto?`<img src="data:image/jpeg;base64,${r.photo}" alt="Food photo from ${escHtml(r.athlete)}" style="width:100%;border-radius:10px;margin:10px 0;display:block;background:#0A0A12">`:`<p style="font-size:13px;color:#8A8AAA;margin:10px 0">Photo not available.</p>`}
-      ${r.text?`<p style="font-size:14px;color:#F0EDE6;line-height:1.4;margin-bottom:8px">${escHtml(r.text)}</p>`:''}
-      ${r.bot?`<div style="background:#13131E;border-left:3px solid #14B8A6;border-radius:0 8px 8px 0;padding:9px 11px;margin-bottom:10px"><p style="font-size:10px;color:#14B8A6;font-weight:700;letter-spacing:0.08em;margin-bottom:3px">FWAY TIP</p><p style="font-size:13px;color:#E0E0F0;line-height:1.5">${renderMD(escHtml(r.bot))}</p></div>`:''}
-      <textarea id="cnote-${r.id}" rows="2" placeholder="Your note (only coaches see it)" style="width:100%;box-sizing:border-box;background:#0A0A12;border:1.5px solid #303050;border-radius:10px;color:#F0EDE6;padding:10px;font-size:15px;font-family:'Barlow',sans-serif;resize:vertical;margin-bottom:8px">${escHtml(r.coach)}</textarea>
-      <div style="display:flex;gap:8px">
-        <button onclick="saveCoachNote('${r.id}')" style="${btn};background:#0D9488;border:none;color:#fff">SAVE NOTE</button>
-        <button onclick="removeFoodPhoto('${r.id}')" style="${btn};background:${armed?'#C8102E':'#13131E'};border:1.5px solid ${armed?'#C8102E':'#303050'};color:${armed?'#fff':'#9A9AB0'}">${armed?'TAP AGAIN TO REMOVE':'REMOVE PHOTO'}</button>
-      </div>
-    </div>`;}).join('')}`:''}`;
+  ${!photoState.loading&&rows.length?`<p style="font-size:12px;color:#9A9AB0;margin-bottom:8px">${names.length} athlete${names.length===1?'':'s'} · ${rows.length} photo${rows.length===1?'':'s'} · tap a name to open, tap a photo to see it all</p>
+  ${names.map(n=>{const nr=rows.filter(r=>r.athlete===n);return photoDrop('d|'+day+'|'+n,n,nr,nr.map(r=>photoCard(r,btn)).join(''));}).join('')}`:''}`;
 }
 async function saveCoachNote(id){
   const ta=document.getElementById('cnote-'+id);const text=ta?ta.value.trim():'';
@@ -3478,7 +3563,7 @@ function eatenDayStr(t){
   if(!m)return appDayStr();
   let h=+m[1]%12;if(/pm/i.test(m[3]))h+=12;
   const now=new Date(),d=new Date(now);d.setHours(h,+m[2],0,0);
-  if(d.getTime()>now.getTime()+5*60000)d.setDate(d.getDate()-1);
+  if(d.getTime()>now.getTime()+2*3600000)d.setDate(d.getDate()-1); // only a time well past now means yesterday (the picker rounds up a few minutes)
   return appDayStr(d.getTime());
 }
 function mealNotionProps(meal){
@@ -3493,7 +3578,8 @@ function mealNotionProps(meal){
     "Time Logged":{rich_text:[{text:{content:meal.loggedAt||''}}]},
     "Date":{date:{start:meal.nDate||(meal.id>1e12?localDateStr(new Date(meal.id)):appDayStr())}}, // older meals: the calendar date they were logged on (what the old code sent)
     ...(pendingPhotos[meal.id]?{"Has Photo":{checkbox:true},"Photo Data":{rich_text:rtChunks(pendingPhotos[meal.id])}}:{}),
-    ...(meal.botNote?{"Bot Note":{rich_text:rtChunks(meal.botNote)}}:{})
+    ...(meal.botNote?{"Bot Note":{rich_text:rtChunks(meal.botNote)}}:{}),
+    ...(meal.photoSeen?{"Photo Shows":{rich_text:rtChunks(meal.photoSeen)}}:{})
   };
 }
 function mealTitleOf(p){return p.Meal?.title?.[0]?.text?.content||'';}
@@ -4167,7 +4253,7 @@ function cTab(t){
   const sc=document.getElementById('c-content');if(sc)sc.scrollTop=0;
   // Load logs once per session — board uses same data all week
   if(t==='logs')loadNotionLogs();
-  if(t==='photos'){renderCoach();loadFoodPhotos();return;}
+  if(t==='photos'){photoState.person='';renderCoach();loadFoodPhotos();return;}
   if(t==='roster'&&!state.rosterProfiles.length)loadRoster();
   if(t==='alerts'){
     // Mark all current alerts as seen so badge clears immediately
@@ -4340,6 +4426,9 @@ function renderRoster(){
         ${p.weight?`<div style="background:#0A0A12;border-radius:8px;padding:7px 8px"><p style="font-size:8px;color:#8A8AAA;text-transform:uppercase;letter-spacing:0.06em;margin-bottom:2px">Weight</p><p style="font-size:11px;color:#F0EDE6">${p.weight} lbs</p></div>`:''}
         ${p.height||p.Height?`<div style="background:#0A0A12;border-radius:8px;padding:7px 8px"><p style="font-size:8px;color:#8A8AAA;text-transform:uppercase;letter-spacing:0.06em;margin-bottom:2px">Height</p><p style="font-size:11px;color:#F0EDE6">${p.height||p.Height}</p></div>`:''}
       </div>
+
+      <!-- FOOD PHOTOS -->
+      <button data-n="${escHtml(name)}" onclick="openAthletePhotos(this.dataset.n)" style="width:100%;background:#0D948815;border:1px solid #14B8A660;border-radius:9px;color:#14B8A6;font-family:'Barlow Condensed',sans-serif;font-weight:900;font-size:14px;letter-spacing:0.05em;padding:9px;cursor:pointer;margin-bottom:8px">📷 FOOD PHOTOS</button>
 
       <!-- PIN STATUS -->
       <div style="display:flex;align-items:center;justify-content:space-between;background:#0A0A12;border-radius:9px;padding:8px 12px;margin-bottom:${showPinReset?'10':'0'}px">
@@ -6084,7 +6173,7 @@ try{
 <script>
 /* AUTO-UPDATE: when the app comes back to the front, quietly check for a newer version and reload.
    Never reloads while someone is typing or a pop-up is open. Their saved data stays on the phone. */
-const APP_BUILD='2026-10-29-j';
+const APP_BUILD='2026-11-29-b';
 (function(){
   let lastCheck=Date.now(),busy=false;
   function userIsBusy(){
