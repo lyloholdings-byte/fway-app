@@ -1042,7 +1042,7 @@ async function pushN(payload){
 function isSleepFlagged(a){const s=a.sleep||'';return s.includes('Less than 5')||s.includes('5–6');}
 function isFuelFlagged(a){return (a.ate||'').includes('Nothing');}
 function isMentalFlagged(a){const m=a.mental||'';return m.includes('Stressed')||m.includes('tired')||m.includes('off today');}
-function isPainFlagged(a){const p=a.soreness||'';return p.includes('Something hurts');}
+function isPainFlagged(a){if(a&&typeof a.kPain==='number')return a.kPain>0;const p=a.soreness||'';return p.includes('Something hurts');}
 
 function updateFlagStreak(flagType,hasFlagToday){
   const key='fw_flagstr_'+flagType;
@@ -1920,6 +1920,7 @@ function renderCheckin(){
   }
 
   const step=state.ciStep,q=Q_STEPS[step],total=Q_STEPS.length;
+  if(q&&q.key==='soreness'&&isKalapu())return renderKalapuPain();
   if(state.painDetailStep&&q&&q.needsLocation)return renderPainDetail();
   const dots=Q_STEPS.map((_,i)=>`<div style="width:7px;height:7px;border-radius:50%;background:${step===i?R:step>i?'#22C55E':'#2A2A3E'};transition:background 0.2s"></div>`).join('');
   const isSched=q.key==='schedule';
@@ -2025,6 +2026,118 @@ function renderPainDetail(){
     <button onclick="continuePainDetail()" ${ready?'':'disabled'} style="width:100%;background:${ready?'#C8102E':'#2A2A3E'};color:#fff;border:none;border-radius:13px;padding:14px;font-family:'Barlow Condensed',sans-serif;font-weight:900;font-size:16px;letter-spacing:0.1em;cursor:${ready?'pointer':'default'}">CONTINUE →</button>
     <p style="font-size:10px;color:#9A9AB0;text-align:center;margin-top:12px">${step+1} of ${total}</p>`;
 }
+// ── KALAPU TEAMMATES: soreness and pain rated separately, 0–5. FWAY / School / Mixed keep the flow above. ──
+const K_SCALE=[{n:0,w:'None'},{n:1,w:'A little'},{n:2,w:'Mild'},{n:3,w:'Medium'},{n:4,w:'Bad'},{n:5,w:'Really bad'}];
+const K_MOVE=['No','A little','Yes, a lot'];
+const K_TREND=['New today','Getting better','Same','Getting worse'];
+function isKalapu(){
+  const p=(typeof getMyProfile==='function'&&getMyProfile())||{};
+  const g=Array.isArray(p.group)?p.group:[];
+  if(g.length)return g.includes('Kalapu Teammate'); // what they picked in their profile wins
+  const r=(typeof ROSTER_GROUPS!=='undefined'&&ROSTER_GROUPS[getSessionName()])||[];
+  return r.includes('Kalapu');
+}
+function kWord(n){return (K_SCALE[n]||{}).w||'';}
+function kHasAns(a){return a&&typeof a.kPain==='number'&&typeof a.kSore==='number';}
+function kalapuReady(a){
+  if(typeof a.kSore!=='number'||typeof a.kPain!=='number')return false;
+  if(a.kSore>0&&!(a.kSoreLocs||[]).length)return false;
+  if(a.kPain>0&&(!(a.kPainLocs||[]).length||!(a.painFeels||[]).length))return false;
+  if((a.kSore>0||a.kPain>0)&&(!a.kMove||!a.kTrend))return false;
+  return true;
+}
+function kalapuPrevPainDays(){ // pain on the last 2 check-ins too? (same 5am day rule)
+  try{const k=athleteDayKeys(3);return [1,2].filter(i=>{const x=loadJ('fw_ans_'+k[i],{});return typeof x.kPain==='number'&&x.kPain>0;}).length;}catch(e){return 0;}
+}
+function kalapuFlags(a){
+  const red=[],yellow=[];
+  if(!kHasAns(a))return {red,yellow};
+  const why=[];
+  const f=a.painFeels||[];
+  if(a.kPain>=4)why.push('pain '+a.kPain+'/5 ('+kWord(a.kPain).toLowerCase()+')');
+  if(a.kPain>0&&f.includes('Sharp'))why.push('sharp');
+  if(a.kPain>0&&f.includes('Tingling / numb'))why.push('tingling / numb');
+  if(a.kPain>0&&f.includes('Weak'))why.push('feels weak');
+  if(a.kPain>0&&a.kTrend==='Getting worse')why.push('getting worse');
+  if(a.kPain>0&&kalapuPrevPainDays()>=2)why.push('pain 3 check-ins in a row');
+  if(a.kMove==='Yes, a lot')why.push('can’t move normally');
+  if(why.length)red.push('Pain check — '+why.join(', ')+((a.kPainLocs||[]).length?' ('+a.kPainLocs.join(', ')+')':'')+' — talk before training');
+  else if(a.kPain>=2)yellow.push('Pain '+a.kPain+'/5 '+kWord(a.kPain)+((a.kPainLocs||[]).length?' — '+a.kPainLocs.join(', '):''));
+  if(a.kSore>=4&&!why.length)yellow.push('Soreness '+a.kSore+'/5 '+kWord(a.kSore)+((a.kSoreLocs||[]).length?' — '+a.kSoreLocs.join(', '):''));
+  return {red,yellow};
+}
+function kalapuSummary(a){
+  if(!kHasAns(a))return '';
+  if(a.kSore===0&&a.kPain===0)return '🟢 Soreness 0/5 · Pain 0/5 — feels good.';
+  const fl=kalapuFlags(a);
+  const dot=fl.red.length?'🔴':fl.yellow.length?'🟡':'🟢';
+  const parts=[];
+  parts.push('Soreness '+a.kSore+'/5 '+kWord(a.kSore)+(a.kSore>0&&(a.kSoreLocs||[]).length?' ('+a.kSoreLocs.join(', ')+')':''));
+  parts.push('Pain '+a.kPain+'/5 '+kWord(a.kPain)+(a.kPain>0&&(a.kPainLocs||[]).length?' ('+a.kPainLocs.join(', ')+')':'')+(a.kPain>0&&(a.painFeels||[]).length?' — '+a.painFeels.join(', ').toLowerCase():''));
+  let out=dot+' '+parts.join(' · ')+'.';
+  if(a.kMove)out+=' Changes how they move: '+a.kMove.toLowerCase()+'.';
+  if(a.kTrend)out+=' '+a.kTrend+'.';
+  out+=fl.red.length?' Talk before training and adjust; doctor or PT if it doesn’t get better.':fl.yellow.length?' Check in before training.':' OK to train.';
+  return out;
+}
+function setK(k,v){state.ciAns[k]=v;renderAthlete();}
+function toggleK(k,v){const cur=Array.isArray(state.ciAns[k])?state.ciAns[k]:[];state.ciAns[k]=cur.includes(v)?cur.filter(x=>x!==v):[...cur,v];renderAthlete();}
+function continueKalapuPain(){
+  const a=state.ciAns;
+  if(!kalapuReady(a))return;
+  if(a.kSore===0)a.kSoreLocs=[];
+  if(a.kPain===0){a.kPainLocs=[];a.painFeels=[];}
+  if(a.kSore===0&&a.kPain===0){delete a.kMove;delete a.kTrend;}
+  // the old one-word answer is kept so every other part of the app keeps working
+  a.soreness=a.kPain>0?'🔴 Something hurts':a.kSore>0?'🟡 Just sore (normal)':SORENESS_NONE;
+  a.sorenessLocations=[...new Set([...(a.kPainLocs||[]),...(a.kSoreLocs||[])])];
+  continuePainDetail();
+}
+function renderKalapuPain(){
+  const a=state.ciAns,step=state.ciStep,total=Q_STEPS.length;
+  const chip=(on,label,fn)=>`<button onclick="${fn}" style="padding:9px 14px;border-radius:20px;border:2px solid ${on?'#C8102E':'#2A2A3E'};background:${on?'#C8102E20':'#111118'};color:${on?'#fff':'#9A9AB0'};font-size:13px;font-family:'Barlow',sans-serif;font-weight:700;cursor:pointer">${label}</button>`;
+  const head=(t,sub)=>`<p style="font-family:'Barlow Condensed',sans-serif;font-size:19px;font-weight:900;letter-spacing:0.03em;color:#F0EDE6;margin:22px 0 ${sub?2:8}px">${t}</p>${sub?`<p style="font-size:12px;color:#9A9AB0;margin-bottom:10px">${sub}</p>`:''}`;
+  const row=(inner)=>`<div style="display:flex;flex-wrap:wrap;gap:8px">${inner}</div>`;
+  const scale=(k)=>`<div style="display:grid;grid-template-columns:repeat(6,1fr);gap:5px">${K_SCALE.map(x=>{const on=a[k]===x.n;const col=x.n<=1?'#22C55E':x.n<=3?'#F59E0B':'#C8102E';return `<button onclick="setK('${k}',${x.n})" style="padding:9px 2px 7px;border-radius:12px;border:2px solid ${on?col:'#2A2A3E'};background:${on?col+'30':'#111118'};cursor:pointer;text-align:center"><div style="font-family:'Barlow Condensed',sans-serif;font-size:24px;font-weight:900;color:${on?'#fff':'#C8C8E0'};line-height:1">${x.n}</div><div style="font-size:10px;font-weight:700;color:${on?'#fff':'#8A8AA0'};margin-top:3px;line-height:1.15">${x.w}</div></button>`;}).join('')}</div>`;
+  const areas=(k)=>row(BODY_AREAS.map(x=>chip((a[k]||[]).includes(x),x,`toggleK('${k}','${x}')`)).join(''));
+  const any=(a.kSore>0||a.kPain>0);
+  const ready=kalapuReady(a);
+  let need='';
+  if(!ready){
+    if(typeof a.kSore!=='number'||typeof a.kPain!=='number')need='Pick a number for soreness and for pain.';
+    else if(a.kSore>0&&!(a.kSoreLocs||[]).length)need='Tap where you are sore.';
+    else if(a.kPain>0&&!(a.kPainLocs||[]).length)need='Tap where the pain is.';
+    else if(a.kPain>0&&!(a.painFeels||[]).length)need='Tap how the pain feels.';
+    else need='Answer: does it change how you move, and is it better or worse?';
+  }
+  return `
+    <p style="font-family:'Barlow Condensed',sans-serif;font-size:26px;font-weight:900;margin-bottom:4px">DAILY ✅</p>
+    <p style="font-size:12px;color:#9A9AB0;margin-bottom:14px">Quick daily read. Tap to answer.</p>
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
+      <button onclick="ciBack()" ${step===0?'disabled':''} style="display:flex;align-items:center;gap:4px;color:#F0EDE6;font-size:14px;font-weight:700;font-family:'Barlow Condensed',sans-serif;padding:8px 12px;background:#13131E;border:1.5px solid #303050;border-radius:10px;cursor:pointer">← BACK</button>
+      <p style="font-size:13px;font-weight:800;color:#9A9AB0;font-family:'Barlow Condensed',sans-serif;letter-spacing:0.04em">QUESTION ${step+1} OF ${total+1}</p>
+      <div style="width:60px"></div>
+    </div>
+    <div style="height:5px;background:#1C1C2E;border-radius:3px;overflow:hidden;margin-bottom:20px">
+      <div style="height:100%;width:${Math.round(((step+1)/(total+1))*100)}%;background:#C8102E;border-radius:3px"></div>
+    </div>
+    <p style="font-family:'Barlow Condensed',sans-serif;font-size:28px;font-weight:900;text-align:center;margin-bottom:6px;line-height:1.1">Soreness &amp; pain</p>
+    <p style="font-size:12px;color:#9A9AB0;text-align:center;margin-bottom:4px">Rate each one, 0 to 5.</p>
+    ${head('How SORE are you?','Sore = tired, achy muscles from working out. That’s normal.')}
+    ${scale('kSore')}
+    ${a.kSore>0?head('Where are you sore?','Tap all that fit.')+areas('kSoreLocs'):''}
+    ${head('How much PAIN are you in?','Pain = something hurts that is NOT normal soreness.')}
+    ${scale('kPain')}
+    ${a.kPain>0?head('Where is the pain?','Tap all that fit.')+areas('kPainLocs')+head('What does the pain feel like?','Tap all that fit.')+row(PAIN_FEELS.map(f=>chip((a.painFeels||[]).includes(f.v),f.v,`toggleK('painFeels','${f.v}')`)).join('')):''}
+    ${any?head('Does it change how you move?','Like walking, bending, squatting, or lifting.')+row(K_MOVE.map(v=>chip(a.kMove===v,v,`setK('kMove','${v}')`)).join('')):''}
+    ${any?head('Is it getting better or worse?','')+row(K_TREND.map(v=>chip(a.kTrend===v,v,`setK('kTrend','${v}')`)).join('')):''}
+    ${any?head('Anything else?','Like what you were doing when it started. (Optional)')+`<textarea id="pain-note" rows="3" maxlength="500" oninput="state.ciAns.painNote=this.value" placeholder="Tell Coach in your own words..." style="width:100%;box-sizing:border-box;background:#13131E;border:1.5px solid #303050;border-radius:12px;color:#F0EDE6;padding:12px;font-size:15px;outline:none;resize:none;line-height:1.5;margin-bottom:4px">${escHtml(a.painNote||'')}</textarea>`:''}
+    ${any?`<div style="background:#13131E;border:1.5px solid #F59E0B;border-radius:12px;padding:12px 14px;margin:16px 0 4px"><p style="font-size:13px;line-height:1.5;color:#F0EDE6"><b>Sharp, getting worse, or won’t go away?</b> Don’t push through it. Tell Coach. We’ll change your workout and get you checked if you need it.</p></div>`:''}
+    <div style="height:14px"></div>
+    ${need?`<p style="font-size:12px;color:#F59E0B;text-align:center;margin-bottom:8px">${need}</p>`:''}
+    <button onclick="continueKalapuPain()" ${ready?'':'disabled'} style="width:100%;background:${ready?'#C8102E':'#2A2A3E'};color:#fff;border:none;border-radius:13px;padding:14px;font-family:'Barlow Condensed',sans-serif;font-weight:900;font-size:16px;letter-spacing:0.1em;cursor:${ready?'pointer':'default'}">CONTINUE →</button>
+    <p style="font-size:10px;color:#9A9AB0;text-align:center;margin-top:12px">${step+1} of ${total}</p>`;
+}
 function ciPick(key,val,step,isLast,isMulti){
   if(isMulti){
     const cur=Array.isArray(state.ciAns[key])?state.ciAns[key]:[];
@@ -2111,6 +2224,7 @@ function dismissMilestone(days){
 function getReadinessReason(a){
   if(a.energy&&a.energy.includes('Tank Empty'))return 'Energy critically low — session adjusted to match';
   if(a.body&&a.body.includes('Hurting'))return 'Pain reported — session modified to protect you';
+  if(kHasAns(a)){const kf=kalapuFlags(a);if(kf.red.length)return 'Pain noted — Coach will talk with you before training';if(kf.yellow.length)return 'Pain or soreness noted — Coach will check in with you';}
   if(a.soreness&&a.soreness.includes('Something hurts'))return 'Something hurts — coach will review before training';
   if(a.soreness&&a.soreness.includes('Just sore'))return 'Normal soreness noted — coach will keep an eye on it';
   if(a.motivation&&a.motivation.includes("1 - Don"))return 'Low motivation today — show up, the work handles the rest';
@@ -2333,7 +2447,8 @@ function finishCheckin(){
     redFlags.push('Energy critically low — Tank Empty');
   if(a.body&&a.body.includes('Hurting'))
     redFlags.push('Body hurting — possible injury');
-  if(a.soreness&&a.soreness.includes('Something hurts'))
+  if(kHasAns(a)){const kf=kalapuFlags(a);redFlags.push(...kf.red);yellowFlags.push(...kf.yellow);}
+  else if(a.soreness&&a.soreness.includes('Something hurts'))
     redFlags.push('Something hurts — do not train without coach review');
 
   // ── YELLOW FLAGS — logged to Notion only, not shown to athlete ─────────
@@ -2476,6 +2591,15 @@ async function silentPushToNotion(){
     properties["Pain Feels Like"]=ms(a.painFeels);
     properties["Pain Looks Like"]=ms(a.painLooks);
     properties["Pain Notes"]={rich_text:rtChunks(a.painNote||'')};
+    if(kHasAns(a)){ // Kalapu teammates: soreness and pain on their own 0–5 scales
+      properties["Soreness (0-5)"]={number:a.kSore};
+      properties["Pain (0-5)"]={number:a.kPain};
+      properties["Soreness Location"]={rich_text:rtChunks((a.kSoreLocs||[]).join(', '))};
+      properties["Pain Location"]={rich_text:rtChunks((a.kPainLocs||[]).join(', '))};
+      properties["Affects Movement"]=a.kMove?{select:{name:a.kMove.replace(/,/g,'')}}:{select:null};
+      properties["Pain Trend"]=a.kTrend?sel(a.kTrend):{select:null};
+      properties["Pain Check"]={rich_text:rtChunks(kalapuSummary(a))};
+    }
   }
   if(Object.keys(a).length){ // only when we really have the answers on this device
     properties["Wellness Concerns"]={rich_text:rtChunks((state.ciAns&&state.ciAns.wellness_concerns?state.ciAns.wellness_concerns+(state.ciAns.wellness_details?' — '+state.ciAns.wellness_details:''):'')||'')};
@@ -2993,7 +3117,7 @@ function getLYLOContext(){
     if(sched!=='not set') lines.push('Schedule today: '+sched);
     if(a.energy) lines.push('Energy check-in: '+a.energy);
     if(a.ate) lines.push('Ate before training: '+a.ate);
-    if(a.soreness) lines.push('Soreness: '+a.soreness);
+    if(a.soreness) lines.push('Soreness: '+(kHasAns(a)?'soreness '+a.kSore+'/5, pain '+a.kPain+'/5':a.soreness));
     lines.push('Meals logged so far today: '+mealCount);
     lines.push('Time of day: '+timeOfDay);
     lines.push('Water today: '+Math.round(state.waterOz)+'oz of '+getWaterGoal()+'oz goal');
@@ -3170,7 +3294,25 @@ const NOT_TOO_MUCH=[
   ['Energy drinks',/\benergy drinks?\b|\bmonster\b|\bred ?bull\b|\bcelsius\b|\bbang\b|\bc4\b/i,'high in caffeine; the American Academy of Pediatrics says kids and teens should not drink them'],
   ['Coffee and boba',/\bcoffee\b|\bboba\b|\blattes?\b|\bfrappuccinos?\b|\bcold brew\b|\bespresso\b|\bmochas?\b/i,'caffeine and sugar add up']
 ];
-function notTooMuchIn(str){const s=String(str||'');return NOT_TOO_MUCH.filter(g=>g[1].test(s)).map(g=>g[0]);}
+function cleanDietText(str){return String(str||'').replace(/\b(fish|rice|crab|potato|salmon) ?cakes?\b|\benglish muffins?\b|\b(club|tequila|vodka|whiskey|rum) sodas?\b|\bsoda water\b|\b(vanilla |chocolate |cookies (?:and|&|n) )?ice cream (protein|powder|whey|flavou?r)\b/gi,' ').replace(/\b(diet|sugar[- ]?free|zero[- ]sugar|no[- ]sugar|unsweetened|sf)\s+[\w'-]+(\s+(?!(?:diet|sugar|zero|sf|no|unsweetened)\b)[\w'-]+)?/gi,' ').replace(/\b[\w'-]+\s+(zero|0)\b/gi,' ');}
+function notTooMuchIn(str){const s=cleanDietText(str);return NOT_TOO_MUCH.filter(g=>g[1].test(s)).map(g=>g[0]);}
+// SUGAR TRACKER: sodas, sweets, desserts, candy, sweet drinks. Tracked by days, not grams.
+const SUGAR_GROUPS=['Candy','Sweets','Soda'];
+const SUGAR_EXTRA=/\bmuffins?\b|\bdonuts?\b|\bjuice boxes?\b|\bfrappuccinos?\b|\bboba\b|\bmilk ?shakes?\b|\bfrosted flakes\b|\bfroot loops\b|\bpop[- ]?tarts?\b|\bhoney buns?\b|\bcinnamon rolls?\b|\bpies?\b|\bcheesecake\b|\bpazookie\b|\bslushies?\b|\bslurpees?\b|\bicees?\b|\bsweet ?tea\b|\bdirty soda\b|\bpanipopo\b|\bmalasadas?\b|\bflan\b|\blava cake\b|\bcandy\b/i;
+function mealIsSugary(m){
+  if(!m)return false;
+  if(m.highSugar===true)return true;
+  const t=cleanDietText(mealFoodText(m));
+  return SUGAR_EXTRA.test(t)||NOT_TOO_MUCH.some(g=>SUGAR_GROUPS.includes(g[0])&&g[1].test(t));
+}
+function sugarDayCount(meal){ // days in the last 7 (today included) with a high-sugar food, counting this meal
+  let days=0;
+  athleteDayKeys(7).forEach((key,i)=>{
+    const meals=i===0?state.meals:loadJ('fw_meals_'+key,[]);
+    if((meals||[]).some(m=>m&&(m.id===meal.id?mealIsSugary(meal):mealIsSugary(m))))days++;
+  });
+  return days;
+}
 function mealFoodText(m){return m?(m.photoOnly?'':(m.text||''))+' '+((m.foods||[]).join(', ')):'';}
 function athleteDayKeys(n){ // today's meals key first, then the days before (same 5am day rule the app uses)
   const now=new Date(),base=new Date(now);
@@ -3186,7 +3328,7 @@ function foodDayCount(group,excludeId){
   let before=0,todayHad=false;
   athleteDayKeys(7).forEach((key,i)=>{
     const meals=i===0?state.meals:loadJ('fw_meals_'+key,[]);
-    const hit=(meals||[]).some(m=>m&&m.id!==excludeId&&g[1].test(mealFoodText(m)));
+    const hit=(meals||[]).some(m=>m&&m.id!==excludeId&&g[1].test(cleanDietText(mealFoodText(m))));
     if(hit){before++;if(i===0)todayHad=true;}
   });
   return {before,todayHad};
@@ -3221,21 +3363,27 @@ function composeBotNote(meal,body,foods,rating,add,seen){
   if(flagged.length&&rating!=='none')rating='needs_work'; // a not-too-much food always gets the firm line
   if(!BOT_CLOSERS[rating]&&rating!=='none')rating='ok';
   const see=seen?'📷 **I see:** '+seen:'';
+  let sugar='';
+  if(rating!=='none'&&mealIsSugary(meal)){
+    const d=sugarDayCount(meal);
+    sugar='🍬 **Sugar check:** soda, sweets or other high-sugar foods on '+d+' of the last 7 days.'+(d>=3?' That\'s a pattern. Keep it to 2 days or less this week.':'');
+  }
   const verdict={great:'🟢 **Game-ready fuel.**',ok:'🟡 **Close. One fix.**',needs_work:'🔴 **Not the fuel you need.**'}[rating]||'';
-  return [verdict,see,head,String(body||'').trim(),tail,botCloser(rating,add)].filter(Boolean).join('\n');
+  return [verdict,see,head,String(body||'').trim(),sugar,tail,botCloser(rating,add)].filter(Boolean).join('\n');
 }
 function parseBotReply(raw){
   const s=String(raw||'');
-  let note='',foods=[],rating='',add='',seen='';
+  let note='',foods=[],rating='',add='',seen='',highSugar=false;
   const m=s.match(/\{[\s\S]*\}/);
-  if(m){try{const j=JSON.parse(m[0]);note=String(j.note||'').trim();rating=String(j.rating||'').toLowerCase().trim().replace(/[\s-]+/g,'_');add=String(j.add||'');seen=String(j.seen||'').replace(/\s+/g,' ').trim().slice(0,400);foods=Array.isArray(j.foods)?j.foods.map(f=>String(f).toLowerCase().trim()).filter(Boolean).slice(0,12):[];}catch(e){}}
+  if(m){try{const j=JSON.parse(m[0]);note=String(j.note||'').trim();rating=String(j.rating||'').toLowerCase().trim().replace(/[\s-]+/g,'_');add=String(j.add||'');highSugar=j.high_sugar===true||String(j.high_sugar).toLowerCase()==='true';seen=String(j.seen||'').replace(/\s+/g,' ').trim().slice(0,400);foods=Array.isArray(j.foods)?j.foods.map(f=>String(f).toLowerCase().trim()).filter(Boolean).slice(0,12):[];}catch(e){}}
   if(!note&&!m)note=s.trim();
   // the app writes the "Nope" lines itself — drop them if the bot added its own
   note=note.split('\n').filter(l=>!/^\W*(nope,? not today|not today\.? another time)/i.test(l)).join('\n').trim();
   // drop any closing line the bot wrote itself — the app adds the right one
   note=note.split('\n').filter(l=>!/^\W*(let'?s do better|on the right track|nice,? now notice|name it\. own it|(let'?s )?become aware|notice\. adjust\. repeat)/i.test(l)).join('\n').trim();
   if(rating&&rating!=='great')note=note.replace(/^(\s*)(good job|good call|good plate|solid plate|solid lunch|solid start|nice|great job|strong (?:start|plate))[.!,:]?\s*/i,'$1').replace(/^\s*([a-z])/,(m,c)=>c.toUpperCase());
-  return {note:note.slice(0,900),foods,rating,add,seen};
+  note=note.split('\n').filter(l=>!/^\W*sugar check/i.test(l)).join('\n').trim();
+  return {note:note.slice(0,900),foods,rating,add,seen,highSugar};
 }
 function botMealContext(meal){
   const prof=getMyProfile()||{};
@@ -3314,8 +3462,10 @@ ${c.others}
 WHAT'S IN THE PHOTO (only when a photo is attached):
 In "seen", describe the plate so Coach can picture it: each food, about how much in plain words or hand portions, how it looks cooked (grilled, fried, baked, raw) and any drink. One or two plain sentences. Use "looks like" when you are not sure. If there is no photo, leave "seen" empty.
 
+HIGH SUGAR: set "high_sugar" to true when the meal includes soda (not diet or zero), sweets, desserts, candy, pastries, sweetened coffee or boba drinks, sugary cereal, sweet tea or lemonade, a sports drink outside of training, or another food that is mostly added sugar. Fruit, plain milk, plain yogurt or a little honey on a real meal do not count. Do not write a sugar count in the note. The app tracks it.
+
 Reply with ONLY this JSON and nothing else:
-{"foods":["short names of the foods you see or they typed"],"seen":"what the photo shows, or empty","rating":"great or ok or needs_work or none","add":"for ok plates only: the one fix, else empty","note":"your feedback, with lines separated by \\n"}`;
+{"foods":["short names of the foods you see or they typed"],"seen":"what the photo shows, or empty","rating":"great or ok or needs_work or none","add":"for ok plates only: the one fix, else empty","high_sugar":true or false,"note":"your feedback, with lines separated by \\n"}`;
 }
 function botTipsToday(){return Object.values(state.mealFeedback||{}).filter(v=>v&&v!=='loading').length;}
 function rerenderFuel(){if(state.aTab==='fuel')renderAthlete();}
@@ -3326,7 +3476,7 @@ async function getMealFeedback(id){
   if(!meal||botTipsToday()>=BOT_DAILY_CAP){delete botPhotos[id];return;}
   const img=botPhotos[id];delete botPhotos[id];
   state.mealFeedback[id]='loading';rerenderFuel();
-  let body='',foods=[],rating='',add='',seen='',botErr='';
+  let body='',foods=[],rating='',add='',seen='',botErr='',highSugar=false;
   try{
     const content=[];
     if(img)content.push({type:'image',source:{type:'base64',media_type:'image/jpeg',data:img}});
@@ -3339,7 +3489,7 @@ async function getMealFeedback(id){
       tried.push(model+': '+((data&&(data.type==='error'||data.error))?String((data.error&&(data.error.message||data.error.type))||data.error||'error'):'empty answer'));
       botErr=tried.join(' | ');
     }
-    const p=parseBotReply(raw);body=p.note;foods=p.foods;rating=p.rating;add=p.add;seen=img?p.seen:'';
+    const p=parseBotReply(raw);body=p.note;foods=p.foods;rating=p.rating;add=p.add;seen=img?p.seen:'';highSugar=p.highSugar;
     if(raw&&!body)botErr='could not read the answer: '+raw.slice(0,160);
   }catch(e){botErr='no connection: '+((e&&e.message)||'');}
   const cur=state.meals.find(m=>m.id===id);
@@ -3349,9 +3499,10 @@ async function getMealFeedback(id){
       const k=state.meals.findIndex(m=>m.id===id);if(k>=0){state.meals[k]=u;save('fw_meals_'+state.todayDate,state.meals);}updateMealInNotion(cur,u);}
     return;
   }
-  const note=composeBotNote(cur,body,foods,rating,add,seen);
+  const withSugar=Object.assign({},cur,{foods},highSugar?{highSugar:true}:{});
+  const note=composeBotNote(withSugar,body,foods,rating,add,seen);
   state.mealFeedback[id]=note;save('fw_mfb_'+state.todayDate,state.mealFeedback);
-  const updated=Object.assign({},cur,{botNote:note,foods},seen?{photoSeen:seen}:{});
+  const updated=Object.assign({},cur,{botNote:note,foods},seen?{photoSeen:seen}:{},highSugar?{highSugar:true}:{});
   if(cur.photoOnly&&(seen||foods.length))updated.text='📷 '+(seen||foods.join(', '));
   const i=state.meals.findIndex(m=>m.id===id);
   if(i>=0){state.meals[i]=updated;save('fw_meals_'+state.todayDate,state.meals);}
@@ -3579,7 +3730,8 @@ function mealNotionProps(meal){
     "Date":{date:{start:meal.nDate||(meal.id>1e12?localDateStr(new Date(meal.id)):appDayStr())}}, // older meals: the calendar date they were logged on (what the old code sent)
     ...(pendingPhotos[meal.id]?{"Has Photo":{checkbox:true},"Photo Data":{rich_text:rtChunks(pendingPhotos[meal.id])}}:{}),
     ...(meal.botNote?{"Bot Note":{rich_text:rtChunks(meal.botNote)}}:{}),
-    ...(meal.photoSeen?{"Photo Shows":{rich_text:rtChunks(meal.photoSeen)}}:{})
+    ...(meal.photoSeen?{"Photo Shows":{rich_text:rtChunks(meal.photoSeen)}}:{}),
+    "High Sugar":{checkbox:mealIsSugary(meal)}
   };
 }
 function mealTitleOf(p){return p.Meal?.title?.[0]?.text?.content||'';}
@@ -6173,7 +6325,7 @@ try{
 <script>
 /* AUTO-UPDATE: when the app comes back to the front, quietly check for a newer version and reload.
    Never reloads while someone is typing or a pop-up is open. Their saved data stays on the phone. */
-const APP_BUILD='2026-11-29-b';
+const APP_BUILD='2026-12-01-a';
 (function(){
   let lastCheck=Date.now(),busy=false;
   function userIsBusy(){
