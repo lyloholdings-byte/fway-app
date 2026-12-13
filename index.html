@@ -965,6 +965,7 @@ function initState(){
   state.done=load(state.todayKey,'')==='true';
   state.meals=loadJ('fw_meals_'+state.todayDate,[]);
   state.mealFeedback=loadJ('fw_mfb_'+state.todayDate,{});
+  setTimeout(()=>{try{retryPendingTips();}catch(e){}},4000); // tips that didn't come through earlier
   state.waterOz=parseFloat(load('fw_woz_'+state.todayDate,'0'));
   state.hydStreak=parseInt(load('fw_hyd_streak','0'));
   state.clipWatched=load('fw_clip_'+state.todayDate,'')==='true';
@@ -3470,8 +3471,21 @@ Reply with ONLY this JSON and nothing else:
 function botTipsToday(){return Object.values(state.mealFeedback||{}).filter(v=>v&&v!=='loading').length;}
 function rerenderFuel(){if(state.aTab==='fuel')renderAthlete();}
 // FWAY tips: sports-nutrition feedback on every logged meal (back on Nov 29, rewritten to coach like a sports nutritionist).
+// Food tips are OFF. Coach writes them in the report instead. Meals, photos and the High Sugar box still save.
+const FOOD_TIPS_ON=false;
+const botRetryImg={},botRetryAt={}; // photos waiting for a second try (this visit only)
+function retryPendingTips(){
+  if(!FOOD_TIPS_ON||!botEnabled()||!Array.isArray(state.meals))return;
+  const now=Date.now();
+  state.meals.filter(m=>m&&m.tipPending&&!m.botNote&&m.tipPending<4&&state.mealFeedback[m.id]!=='loading'&&!(now-(botRetryAt[m.id]||0)<60000)).slice(0,3).forEach((m,i)=>{
+    botRetryAt[m.id]=now;
+    if(botRetryImg[m.id]){botPhotos[m.id]=botRetryImg[m.id];delete botRetryImg[m.id];}
+    else if(m.photoOnly)return; // nothing to look at without the photo
+    setTimeout(()=>getMealFeedback(m.id),1500+i*2500);
+  });
+}
 async function getMealFeedback(id){
-  if(!botEnabled()){delete botPhotos[id];return;}
+  if(!FOOD_TIPS_ON||!botEnabled()){delete botPhotos[id];return;}
   const meal=state.meals.find(m=>m.id===id);
   if(!meal||botTipsToday()>=BOT_DAILY_CAP){delete botPhotos[id];return;}
   const img=botPhotos[id];delete botPhotos[id];
@@ -3495,14 +3509,18 @@ async function getMealFeedback(id){
   const cur=state.meals.find(m=>m.id===id);
   if(!body||!cur){
     delete state.mealFeedback[id];save('fw_mfb_'+state.todayDate,state.mealFeedback);rerenderFuel();
-    if(cur&&!cur.botNote){const u=Object.assign({},cur,{botNote:'⚠️ No FWAY tip: '+(botErr||'no answer').slice(0,300)});
-      const k=state.meals.findIndex(m=>m.id===id);if(k>=0){state.meals[k]=u;save('fw_meals_'+state.todayDate,state.meals);}updateMealInNotion(cur,u);}
+    if(cur&&!cur.botNote){ // no tip this time: say nothing to anyone, quietly try again later
+      if(img)botRetryImg[id]=img;
+      const k=state.meals.findIndex(m=>m.id===id);
+      if(k>=0){state.meals[k]=Object.assign({},cur,{tipPending:(cur.tipPending||0)+1});save('fw_meals_'+state.todayDate,state.meals);}
+      try{console.warn('[FWAY tip] not ready:',botErr);}catch(e){}
+    }
     return;
   }
   const withSugar=Object.assign({},cur,{foods},highSugar?{highSugar:true}:{});
   const note=composeBotNote(withSugar,body,foods,rating,add,seen);
   state.mealFeedback[id]=note;save('fw_mfb_'+state.todayDate,state.mealFeedback);
-  const updated=Object.assign({},cur,{botNote:note,foods},seen?{photoSeen:seen}:{},highSugar?{highSugar:true}:{});
+  const updated=Object.assign({},cur,{botNote:note,foods},seen?{photoSeen:seen}:{},highSugar?{highSugar:true}:{});delete updated.tipPending;
   if(cur.photoOnly&&(seen||foods.length))updated.text='📷 '+(seen||foods.join(', '));
   const i=state.meals.findIndex(m=>m.id===id);
   if(i>=0){state.meals[i]=updated;save('fw_meals_'+state.todayDate,state.meals);}
@@ -3531,7 +3549,18 @@ function photoDayShift(n){
   photoState.day=s;photoState.who='';photoState.removeArm=null;loadFoodPhotos();
 }
 function photoPickWho(i){const names=[...new Set(photoState.rows.map(r=>r.athlete))];photoState.who=i<0?'':(names[i]||'');photoState.removeArm=null;renderCoach();}
+async function checkTipsWorking(){
+  if(!FOOD_TIPS_ON||photoState.tipsChecked)return;photoState.tipsChecked=true;
+  try{const d=await aiFetch({model:'claude-haiku-4-5-20251001',max_tokens:5,messages:[{role:'user',content:'Say OK'}]});
+    photoState.tipsDown=!(d&&Array.isArray(d.content)&&d.content.length);}
+  catch(e){photoState.tipsDown=true;}
+  if(state.cTab==='photos')renderCoach();
+}
+function tipsDownBanner(){
+  return photoState.tipsDown?`<div style="background:#2A1F0A;border:1.5px solid #F59E0B;border-radius:12px;padding:11px 13px;margin-bottom:12px"><p style="font-size:13px;color:#F0EDE6;line-height:1.45"><b>Food tips are paused.</b> The AI key needs a fix in Cloudflare. Meals and photos are still saving. Tips start again once it's fixed.</p></div>`:'';
+}
 async function loadFoodPhotos(){
+  checkTipsWorking();
   photoState.day=photoState.day||appDayStr();
   photoState.loading=true;photoState.err='';
   if(state.cTab==='photos')renderCoach();
@@ -3548,7 +3577,7 @@ async function loadFoodPhotos(){
       id:p.id,athlete:rtPlain(pr['Athlete'])||'Unknown',
       slot:(pr['Meal Type']&&pr['Meal Type'].select&&pr['Meal Type'].select.name)||'',
       time:rtPlain(pr['Time Logged']),text:rtPlain(pr['What They Ate']),
-      bot:rtPlain(pr['Bot Note']),coach:rtPlain(pr['Coach Note']),photo:rtPlain(pr['Photo Data']),seen:rtPlain(pr['Photo Shows']),
+      bot:(t=>/^⚠️ No FWAY tip/.test(t)?'':t)(rtPlain(pr['Bot Note'])),coach:rtPlain(pr['Coach Note']),photo:rtPlain(pr['Photo Data']),seen:rtPlain(pr['Photo Shows']),
       d:(pr['Date']&&pr['Date'].date&&pr['Date'].date.start)||''};});
     if(person)photoState.rows=photoState.rows.filter(r=>normName(r.athlete)===normName(person)); // that athlete only
   }catch(e){photoState.err='Could not load photos. Check your connection and try again.';photoState.rows=[];}
@@ -3601,6 +3630,7 @@ function renderPersonPhotos(){
   <p style="font-family:'Barlow Condensed',sans-serif;font-size:26px;font-weight:900;margin-bottom:2px">📷 ${escHtml(photoState.person)}</p>
   <p style="font-size:12px;color:#9A9AB0;margin-bottom:12px">Food photos from the last 14 days. Only coaches see this. Your notes stay after photos clear.</p>
   ${photoState.loading?`<p style="text-align:center;color:#9A9AB0;padding:24px 0">Loading photos…</p>`:''}
+  ${tipsDownBanner()}
   ${!photoState.loading&&photoState.err?`<p style="text-align:center;color:#F59E0B;padding:16px 0">${escHtml(photoState.err)}</p><button onclick="loadFoodPhotos()" style="${btn};width:100%;background:#13131E;border:1.5px solid #303050;color:#F0EDE6">TRY AGAIN</button>`:''}
   ${!photoState.loading&&!photoState.err&&!rows.length?`<p style="text-align:center;color:#9A9AB0;padding:24px 0">No food photos from ${escHtml(photoState.person)} yet.</p>`:''}
   ${!photoState.loading?days.map(d=>{const dr=rows.filter(r=>r.d===d);return photoDrop('p|'+photoState.person+'|'+d,dayLabel(d),dr,dr.map(r=>photoCard(r,btn)).join(''));}).join(''):''}`;
@@ -3624,6 +3654,7 @@ function renderFoodPhotos(){
     <button onclick="photoDayShift(1)" style="background:none;border:none;color:${isToday?'#303050':'#F0EDE6'};font-size:22px;padding:4px 14px;cursor:pointer" ${isToday?'disabled':''} aria-label="Next day">›</button>
   </div>
   ${photoState.loading?`<p style="text-align:center;color:#9A9AB0;padding:24px 0">Loading photos…</p>`:''}
+  ${tipsDownBanner()}
   ${!photoState.loading&&photoState.err?`<p style="text-align:center;color:#F59E0B;padding:16px 0">${escHtml(photoState.err)}</p><button onclick="loadFoodPhotos()" style="${btn};width:100%;background:#13131E;border:1.5px solid #303050;color:#F0EDE6">TRY AGAIN</button>`:''}
   ${!photoState.loading&&!photoState.err&&!rows.length?`<p style="text-align:center;color:#9A9AB0;padding:24px 0">No food photos for this day.</p>`:''}
   ${!photoState.loading&&rows.length?`<p style="font-size:12px;color:#9A9AB0;margin-bottom:8px">${names.length} athlete${names.length===1?'':'s'} · ${rows.length} photo${rows.length===1?'':'s'} · tap a name to open, tap a photo to see it all</p>
@@ -4174,7 +4205,7 @@ function saveMeal(){
   // Auto-generate EOD summary when logging evening/post-practice meal after 4pm
   const mealHour=new Date().getHours();
   if(mealHour>=16&&(state.mealSlot==='Post-Workout'||state.mealSlot==='Dinner'||state.mealSlot==='Evening'||state.mealSlot==='Late Night')){
-    setTimeout(()=>generateEODSummary(),3000);
+    if(FOOD_TIPS_ON)setTimeout(()=>generateEODSummary(),3000);
   }
 }
 
@@ -6240,6 +6271,7 @@ document.addEventListener('visibilitychange',()=>{
   if(document.visibilityState==='visible'){
     const sess=JSON.parse(localStorage.getItem('fw_session')||'null');
     if(!sess)return;
+    setTimeout(()=>{try{retryPendingTips();}catch(e){}},2000);
     // Rebuild today key and check if the day has rolled over
     const now=new Date();
     const hours=now.getHours();
@@ -6325,7 +6357,7 @@ try{
 <script>
 /* AUTO-UPDATE: when the app comes back to the front, quietly check for a newer version and reload.
    Never reloads while someone is typing or a pop-up is open. Their saved data stays on the phone. */
-const APP_BUILD='2026-12-01-a';
+const APP_BUILD='2026-12-06-b';
 (function(){
   let lastCheck=Date.now(),busy=false;
   function userIsBusy(){
