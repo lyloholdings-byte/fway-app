@@ -13,7 +13,11 @@
   <meta http-equiv="Pragma" content="no-cache"/>
   <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,minimum-scale=1.0,user-scalable=no,viewport-fit=cover,interactive-widget=resizes-content"/>
 <title>Fonoti Way Performance</title>
-<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600;700&family=Barlow+Condensed:wght@700;900&display=swap" rel="stylesheet"/>
+<!-- Fonts load in the background. If Google is slow or blocked, the app still opens right away (no white screen). -->
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600;700&family=Barlow+Condensed:wght@700;900&display=swap" onload="this.onload=null;this.rel='stylesheet'"/>
+<noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600;700&family=Barlow+Condensed:wght@700;900&display=swap"/></noscript>
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none;touch-action:manipulation}
 html,body{height:100%;background:#1a1a1a;color:#F0EDE6;font-family:'Barlow',sans-serif;overscroll-behavior:none;overflow:hidden;-webkit-font-smoothing:antialiased;-webkit-user-select:none;user-select:none}
@@ -6357,7 +6361,7 @@ try{
 <script>
 /* AUTO-UPDATE: when the app comes back to the front, quietly check for a newer version and reload.
    Never reloads while someone is typing or a pop-up is open. Their saved data stays on the phone. */
-const APP_BUILD='2026-12-06-b';
+const APP_BUILD='2026-12-19-a';
 (function(){
   let lastCheck=Date.now(),busy=false;
   function userIsBusy(){
